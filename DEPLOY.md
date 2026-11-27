@@ -41,6 +41,10 @@ sudo apt install php8.2-mysql php8.2-curl php8.2-mbstring
 
 ## 二、部署步骤
 
+> **Rocky 9 / Alma 9 / CentOS 9 用户可直接一键部署**：项目根目录执行 `sudo bash install.sh`，
+> 自动完成下述全部步骤（LNMP 安装、建库导入、.env 生成、php-fpm/nginx 配置、安全加固、冒烟测试），
+> 幂等可重复执行；交互中可选部署 SearXNG 聚合搜索容器。以下为手动步骤（适用于其他发行版或需要细粒度控制时）。
+
 ### 1. 上传项目
 
 将整个项目目录上传到服务器，例如 `/var/www/html/github-secret-hunter/`。

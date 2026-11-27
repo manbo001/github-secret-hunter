@@ -61,7 +61,7 @@ $csrf = Security::csrfToken();
 <div class="login-wrap">
     <div class="login-card">
         <h1><?= Security::e(site_title()) ?></h1>
-        <p class="subtitle"><?= Security::e(site_subtitle() !== '' ? site_subtitle() : 'GitHub · Gitee · GitCode 多平台敏感信息监测') ?></p>
+        <p class="subtitle"><?= Security::e(site_subtitle() !== '' ? site_subtitle() : '多平台 · 全网敏感信息监测聚合') ?></p>
 
         <?php if ($error): ?>
             <div class="alert alert-error"><?= Security::e($error) ?></div>

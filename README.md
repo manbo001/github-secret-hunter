@@ -1,13 +1,32 @@
 # 敏感信息监测聚合平台
 
-在自有资产和授权范围内，持续监测互联网上泄露的 Access Key、Token、密码等敏感信息。
+> 🛡️ 面向自有资产与授权场景的多平台敏感信息监测系统 —— 一台服务器 + 一条命令，开箱即用
 
-同一套关键词，可跑 GitHub 代码搜索、Sourcegraph / grep.app 聚合代码搜索、Gitee / GitCode 仓库线索搜索，以及 SearXNG / Google / Brave 全网网页搜索，结果统一入库、去重、告警。单机部署，一个 PHP 站点加一个 MySQL 就能跑，后台任务随页面请求触发，不需要 Cron，也不需要消息队列。
+![PHP](https://img.shields.io/badge/PHP-8.2%2B-777BB4?logo=php&logoColor=white)
+![License](https://img.shields.io/badge/License-MIT-green)
+![数据源](https://img.shields.io/badge/搜索数据源-8个-3565e0)
+![部署](https://img.shields.io/badge/Rocky%209-一键部署-orange)
+
+**这是什么？**
+在你拥有授权的范围内，持续监测互联网上暴露的 Access Key、Token、密码、数据库配置等敏感信息：同一套关键词跑遍 **GitHub / Sourcegraph / grep.app / SearXNG（聚合 Google·Bing·百度）/ Google / Brave / Gitee / GitCode** 八个数据源，命中统一入库、去重、推送告警，并对指定仓库做提交级监控。
+
+**为什么是它？**
+不需要 Cron、不需要消息队列、不需要任何框架与 Composer——一台装好 LNMP 的服务器上 `sudo bash install.sh` 即可上线的单机系统。适合企业安全团队的资产巡检、红队授权测试的数据收集面监测，以及个人在自有代码资产上的泄露自查。
+
+## 界面预览
+
+| 总览仪表盘（服务器资源 + 命中趋势 + 平台分布） | 任务结果（平台筛选 + 命中片段 + 一键导出） |
+|:---:|:---:|
+| ![总览仪表盘](docs/screenshots/dashboard.png) | ![任务结果](docs/screenshots/results.png) |
+| **任务管理**（后台拆分子查询进度可视化） | **任务下发**（多数据源选择 + 预设规则） |
+| ![任务管理](docs/screenshots/tasks.png) | ![任务下发](docs/screenshots/search.png) |
+| **系统设置**（站点外观 / 验证码 / 代理 / 告警可视化配置） | **登录页**（图形验证码，三档难度后台可调） |
+| ![系统设置](docs/screenshots/settings.png) | ![登录页](docs/screenshots/login.png) |
 
 ## 项目优势
 
 - **零依赖，单机即跑**——纯 PHP 8.2 + MySQL，无框架、无 Composer、无 Cron、无消息队列。后台任务随页面请求自动触发（`fastcgi_finish_request` + 条件 UPDATE 原子认领，并发不重复抓取），一台服务器装好 LNMP 就是全部
-- **插件化多数据源**——8 个数据源开箱即用（GitHub / Sourcegraph / grep.app / SearXNG / Google / Brave / Gitee / GitCode），覆盖代码级、仓库线索级、全网网页级三类视角；注册表加一条记录、挂一个适配器函数即可接入新源，分页、去重、复查、通知、导出全链路自动复用
+- **插件化多数据源**——8 个数据源开箱即用，覆盖代码级、仓库线索级、全网网页级三类视角；注册表加一条记录、挂一个适配器函数即可接入新源，分页、去重、复查、通知、导出全链路自动复用
 - **突破平台 1000 条搜索上限**——命中数超限时自动按 `language` 一级拆分，超大切片再按文件 `size` 二级八等分，实测同一关键词的唯一命中覆盖从 840 条提升到 3400+ 条
 - **令牌池负载均衡**——多 Token 按「最久未用」轮转，翻页速度等效叠加各 Token 的搜索配额；限流配额按「数据源 + 令牌」隔离计算，被限流时按平台建议时间自动退避，弱网链路智能超时
 - **安全纵深设计**——CSP 脚本 nonce 白名单（内联事件零依赖）、CSRF 全覆盖、SSRF 出站白名单（IPv4/IPv6 内网段全拦截 + A/AAAA 双栈解析校验）、Token 与通知配置 AES-256-GCM 认证加密、bcrypt(cost=12)、图形验证码（三档难度后台可调、一次性使用）、防爆破锁定、审计日志敏感字段脱敏
@@ -15,7 +34,7 @@
 - **自托管元搜索，无配额焦虑**——SearXNG 容器一条命令接入，一个数据源聚合 Google / Bing / 百度 / DuckDuckGo 等主流引擎；配合出站代理设置，受限网络环境下也能全源工作
 - **开箱的运维观测**——仪表盘实时 CPU / 内存 / 磁盘 / 网络速率（纯 PHP 读 `/proc`，无 shell 调用），阈值告警推送；任务进度、通知发送日志、审计日志全链路留痕；数据保留期自动清理覆盖任务、结果、监控更新与各类日志
 
-## 功能
+## 核心功能
 
 ### 多数据源聚合搜索
 
@@ -54,10 +73,10 @@
 
 ### 其他
 
-- **任务结果导出**：CSV / Excel / JSON，自动处理 CSV 公式注入
-- **数据保留期**：按天自动清理过期任务与结果，无需 Cron
+- **任务结果导出**：CSV / Excel / JSON，逐行流式输出（内存与结果量解耦），自动处理 CSV 公式注入
+- **数据保留期**：按天自动清理过期任务、结果、监控更新与各类日志，无需 Cron
 - **站点自定义**：主副标题、网站图标（PNG / JPG / ICO / WebP）后台可视化配置，浏览器标签页同步
-- **账号安全**：登录图形验证码（难度后台可调，默认 6 位数字+字母）、登录防爆破锁定、会话不活动超时可配、改密后其他会话自动失效、部署期可用 `.env` 指定管理员用户名
+- **账号安全**：登录图形验证码（三档难度）、登录防爆破锁定、会话不活动超时可配、改密后其他会话自动失效、部署期可用 `.env` 指定管理员用户名
 - **亮暗主题**：跟随系统或手动切换，全站适配
 
 ## 环境要求
@@ -67,9 +86,23 @@
 - nginx 或 Apache（支持 SamWaf 等反代）
 - Linux 服务器（服务器资源监测依赖 `/proc`，其余功能不限）
 
-三个代码托管平台中至少有一个有效 Token 才能发起对应平台的搜索；Sourcegraph / grep.app 无需令牌，SearXNG 需在「系统设置」配置自托管服务地址，Google / Brave 需在「令牌设置」录入 API Key。
+代码托管平台中 GitHub / Gitee / GitCode 需要有效 Token 才能发起对应平台的搜索；Sourcegraph / grep.app 无需令牌，SearXNG 需在「系统设置」配置自托管服务地址，Google / Brave 需在「令牌设置」录入 API Key。
 
 ## 快速开始
+
+**方式一：一键脚本（Rocky Linux 9 / AlmaLinux 9 / CentOS 9，推荐）**
+
+```bash
+git clone https://github.com/<你的用户名>/github-secret-hunter.git
+cd github-secret-hunter
+sudo bash install.sh
+```
+
+脚本自动完成：LNMP 安装（PHP 8.2 + nginx + MariaDB + gd 验证码扩展）、建库导入、`.env` 随机密钥生成、
+php-fpm/nginx 配置与安全加固（session 目录属主、错误日志预建、SELinux 出站放行、防火墙）、冒烟测试。
+幂等可重复执行，已有 `.env` 与数据不会被覆盖；交互中可选部署 SearXNG 聚合搜索容器。
+
+**方式二：手动部署（任意 Linux 发行版）**
 
 ```bash
 git clone https://github.com/<你的用户名>/github-secret-hunter.git
@@ -90,7 +123,6 @@ systemctl restart php-fpm nginx
 ```
 
 浏览器访问站点，用 `admin`（或 `.env` 中 `ADMIN_USER` 指定的用户名）/ `Admin@123456` 登录，首次登录强制修改密码。
-
 详细步骤、常见坑（PHP-FPM 运行身份、时区、反代配置）见 [DEPLOY.md](DEPLOY.md)、[DEPLOY_CLOUD.md](DEPLOY_CLOUD.md)。
 
 ## 常用配置（.env）
@@ -117,22 +149,44 @@ systemctl restart php-fpm nginx
 - **通知可靠性**：渠道级失败隔离与日志留痕，冷却标记在成功送达后写入，避免告警被静默吞掉
 - **数据保留期**：统一覆盖任务/结果、监控更新、审计日志、通知日志四类数据
 
+## 常见问题
+
+**需要什么样的网络环境？**
+GitHub / Gitee / GitCode 直连即可；Google / Brave / Sourcegraph / grep.app 在受限网络下可在「系统设置」配置出站代理（对全部境外数据源生效）；SearXNG 自托管后由它聚合主流引擎，容器内也可配置引擎出站代理。
+
+**没有添加任何 Token 能用吗？**
+能。Sourcegraph、grep.app、SearXNG 三个数据源免令牌，选择即搜；其余平台在「令牌设置」录入 Token / API Key 后即可用。
+
+**搜到的数据可以直接公开吗？**
+**不能。** 监测结果仅用于授权范围内的响应与处置（联系泄露方、下架、修补自有配置），对外汇报与截图务必脱敏。
+
+**会消耗平台配额吗？**
+会。系统内置每令牌 25 次/分 + 全局 100 次/分限速，被限流时按平台建议时间自动退避；Google / Brave 消耗各自官方 API 配额（免费档 100 次/天、2000 次/月）。
+
+**数据会无限膨胀吗？**
+不会。数据保留期默认 90 天，自动清理任务、结果、监控更新、审计与通知日志（0 = 永久保留，可后台调整）。
+
+**忘记管理员密码怎么办？**
+有数据库权限时执行 `mysql -u gsh -p github_secret_hunter`，将 `users.password_hash` 更换为新 bcrypt 哈希即可；或重跑 `install.sh` 前删除数据库重建（会清空所有数据）。
+
 ## 目录结构
 
 ```
+├── install.sh       # Rocky 9 一键部署脚本
 ├── config/          # 应用与数据库配置（从 .env 读取，不硬编码密钥）
-├── includes/        # 核心类：认证、安全、数据源注册表与适配器、任务执行器、资源监测、通知
-├── public/          # Web 入口页面、状态 API、静态资源、favicon 端点
+├── includes/        # 核心类：认证、安全、验证码、数据源注册表与适配器、任务执行器、通知
+├── public/          # Web 入口、验证码端点、状态 API、静态资源
+├── docs/screenshots # 界面截图（README 引用）
 ├── sql/schema.sql   # 全量建表脚本（含默认数据与初始管理员）
 ├── sql/upgrade_web_search_sources.sql   # 存量部署升级脚本（扩展数据源枚举）
-└── DEPLOY*.md       # 部署文档
+└── DEPLOY*.md       # 部署文档（含 SearXNG 容器部署）
 ```
 
 ## 免责声明
 
 本工具仅用于**授权范围内**的安全审计与自有资产的敏感信息监测。
 
-使用者需自行确保遵守目标平台（GitHub / Gitee / GitCode）的服务条款及相关法律法规，不得用于未授权的第三方数据收集。因使用本工具产生的任何后果由使用者自行承担。
+使用者需自行确保遵守目标平台（GitHub / Gitee / GitCode 等）的服务条款及相关法律法规，不得用于未授权的第三方数据收集。因使用本工具产生的任何后果由使用者自行承担。
 
 ## License
 
