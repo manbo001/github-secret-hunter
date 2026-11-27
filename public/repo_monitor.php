@@ -36,7 +36,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $interval = (int)($_POST['check_interval_minutes'] ?? 60);
                 $notify = (int)($_POST['notify'] ?? 1);
                 $platform = $_POST['platform'] ?? 'github';
-                if (!in_array($platform, array_keys(PlatformSearch::PLATFORMS), true)) {
+                if (!PlatformSearch::canMonitor($platform)) {
                     $platform = 'github';
                 }
 
@@ -181,8 +181,8 @@ include __DIR__ . '/partials/header.php';
                 <div class="form-group">
                     <label>平台</label>
                     <select name="platform">
-                        <?php foreach (PlatformSearch::PLATFORMS as $pk => $pv): ?>
-                            <option value="<?= Security::e($pk) ?>"><?= Security::e($pv[0]) ?></option>
+                        <?php foreach (PlatformSearch::monitorSources() as $pk => $src): ?>
+                            <option value="<?= Security::e($pk) ?>"><?= Security::e($src['label']) ?></option>
                         <?php endforeach; ?>
                     </select>
                 </div>
@@ -193,9 +193,9 @@ include __DIR__ . '/partials/header.php';
                 <div class="form-group">
                     <label>查询用 Token（须与所选平台一致）</label>
                     <select name="token_id" required>
-                        <?php foreach (PlatformSearch::PLATFORMS as $pk => $pv): ?>
+                        <?php foreach (PlatformSearch::monitorSources() as $pk => $src): ?>
                             <?php if (!empty($tokensByPlatform[$pk])): ?>
-                                <optgroup label="<?= Security::e($pv[0]) ?>">
+                                <optgroup label="<?= Security::e($src['label']) ?>">
                                     <?php foreach ($tokensByPlatform[$pk] as $t): ?>
                                         <option value="<?= (int)$t['id'] ?>"><?= Security::e($t['label']) ?> (••••<?= Security::e($t['token_hint']) ?>)</option>
                                     <?php endforeach; ?>
@@ -285,7 +285,7 @@ include __DIR__ . '/partials/header.php';
                                 <button type="submit" class="btn btn-secondary">暂停</button>
                             </form>
                         <?php endif; ?>
-                        <form method="post" style="display:inline" onsubmit="return confirm('确认删除该监控及其更新记录？');">
+                        <form method="post" style="display:inline" data-confirm="确认删除该监控及其更新记录？">
                             <input type="hidden" name="csrf_token" value="<?= Security::e($csrf) ?>">
                             <input type="hidden" name="action" value="delete">
                             <input type="hidden" name="id" value="<?= (int)$m['id'] ?>">
@@ -384,7 +384,7 @@ include __DIR__ . '/partials/header.php';
         </div>
     <?php endif; ?>
 </div>
-<script>
+<script<?= csp_script_attr() ?>>
 (function () {
     var KEY = 'sm-upd-expanded';
     var store = {};

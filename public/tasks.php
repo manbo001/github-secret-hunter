@@ -118,7 +118,7 @@ include __DIR__ . '/partials/header.php';
     <?php if (empty($tasks)): ?>
         <p style="color:var(--text-2);font-size:14px;">暂无任务</p>
     <?php else: ?>
-        <form method="post" id="batchForm">
+        <form method="post" id="batchForm" data-confirm="确认删除选中的任务？">
             <input type="hidden" name="csrf_token" value="<?= Security::e($csrf) ?>">
             <input type="hidden" name="action" value="batch_delete">
             <div class="table-scroll">
@@ -205,7 +205,7 @@ include __DIR__ . '/partials/header.php';
                                 </form>
                             <?php endif; ?>
                             <a href="results.php?task_id=<?= (int)$t['id'] ?>" class="btn btn-secondary">查看结果</a>
-                            <form method="post" style="display:inline" onsubmit="return confirm('确认删除此任务及其所有结果？');">
+                            <form method="post" style="display:inline" data-confirm="确认删除此任务及其所有结果？">
                                 <input type="hidden" name="csrf_token" value="<?= Security::e($csrf) ?>">
                                 <input type="hidden" name="action" value="delete">
                                 <input type="hidden" name="id" value="<?= (int)$t['id'] ?>">
@@ -221,7 +221,7 @@ include __DIR__ . '/partials/header.php';
             </table>
             </div>
             <div style="margin-top:12px;">
-                <button type="submit" class="btn btn-danger" onclick="return confirm('确认删除选中的任务？');">批量删除</button>
+                <button type="submit" class="btn btn-danger">批量删除</button>
             </div>
         </form>
 
@@ -239,7 +239,7 @@ include __DIR__ . '/partials/header.php';
     <?php endif; ?>
 </div>
 
-<script>
+<script<?= csp_script_attr() ?>>
 document.getElementById('selectAll')?.addEventListener('change', function() {
     document.querySelectorAll('input[name="ids[]"]').forEach(cb => cb.checked = this.checked);
 });

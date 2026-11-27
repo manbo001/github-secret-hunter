@@ -4,7 +4,7 @@
 
 | 组件 | 最低版本 | 说明 |
 |------|---------|------|
-| PHP | 8.2+ | 需安装 `pdo_mysql` `openssl` `curl` `mbstring` 扩展 |
+| PHP | 8.2+ | 需安装 `pdo_mysql` `openssl` `curl` `mbstring` `gd`（登录验证码）扩展 |
 | MariaDB | 10.3+ | 或 MySQL 8.0+，字符集 utf8mb4 |
 | Nginx | 1.18+ | 或 Apache，需支持 PHP-FPM |
 | 操作系统 | Linux | 推荐 Rocky Linux / CentOS 8+ / Ubuntu 22.04+ |
@@ -24,7 +24,7 @@
 ### PHP 必需扩展检查
 
 ```bash
-php -m | grep -E 'pdo_mysql|openssl|curl|mbstring'
+php -m | grep -E 'pdo_mysql|openssl|curl|mbstring|gd'
 ```
 
 如果缺少，用 yum/dnf 安装：
@@ -90,6 +90,8 @@ DB_USER=你的数据库用户名
 DB_PASS=你的数据库密码
 APP_ENCRYPTION_KEY=用下面的命令生成
 ```
+
+登录验证码默认开启（`CAPTCHA_DIFFICULTY=standard`，6 位随机数字+字母），可在「系统设置 → 登录验证码」调整难度，详见 `.env.example` 内注释。
 
 生成加密密钥：
 
@@ -166,8 +168,8 @@ sudo systemctl enable php-fpm nginx
 
 | 功能 | 入口 | 说明 |
 |------|------|------|
-| 敏感信息搜索 | 左侧菜单「搜索」 | 调用 GitHub Code Search API |
-| 搜索任务管理 | 左侧菜单「搜索任务」 | 暂停 / 恢复 / 删除任务 |
+| 敏感信息搜索 | 左侧菜单「任务下发」 | 多数据源：GitHub / Sourcegraph / grep.app（代码级）、Gitee / GitCode（仓库线索）、SearXNG / Google / Brave（全网网页级） |
+| 搜索任务管理 | 左侧菜单「任务管理」 | 暂停 / 恢复 / 删除任务 |
 | 搜索结果 | 左侧菜单「搜索结果」 | 分页(30/50/100/200/500)、右侧滚动条 |
 | 结果导出 | 结果页右上角 | 支持 CSV / Excel / JSON |
 | GitHub Token | 左侧菜单「GitHub Token」 | AES-256 加密存储 |
@@ -180,6 +182,13 @@ sudo systemctl enable php-fpm nginx
 - 系统每 24 小时自动清理过期数据，无需配置系统 Cron
 - 保存保留期时立即执行一次清理
 - 设置为「永久保留」时自动清理关闭
+
+### SearXNG 聚合搜索（可选）
+
+「任务下发」页的「SearXNG 聚合」数据源需要自托管一个 SearXNG 服务：Podman 容器一条命令部署，
+含 JSON 输出开启、引擎出站代理与开机自启（`podman-restart.service`）配置，
+完整步骤见 [DEPLOY_CLOUD.md](DEPLOY_CLOUD.md) 第十四节。部署后在「系统设置 → SearXNG 聚合搜索」
+填入服务地址即可启用。
 
 ### 后台分页搜索与增量复查
 
@@ -198,19 +207,33 @@ sudo systemctl enable php-fpm nginx
 | 表名 | 说明 |
 |------|------|
 | `users` | 用户账号（bcrypt 哈希存储） |
-| `github_tokens` | GitHub Token（AES-256-CBC 加密存储） |
-| `search_tasks` | 搜索任务（含暂停状态 `paused` 字段） |
-| `search_results` | 搜索命中结果 |
+| `github_tokens` | 平台令牌/API Key（AES-256-GCM 认证加密存储，兼容解密历史 AES-256-CBC 数据） |
+| `search_tasks` | 搜索任务（含暂停状态 `paused` 字段；platform 为数据源枚举） |
+| `search_subqueries` | 大查询拆分子查询（>1000 命中时按 language/size 切分） |
+| `search_results` | 搜索命中结果（任务+URL 唯一索引去重） |
 | `notification_channels` | 通知渠道配置（加密存储） |
-| `notification_logs` | 通知发送日志 |
-| `audit_logs` | 审计日志 |
-| `app_settings` | 应用设置（保留期、清理时间等） |
+| `notification_logs` | 通知发送日志（随保留期自动清理） |
+| `audit_logs` | 审计日志（随保留期自动清理） |
+| `repo_monitors` | 仓库监控配置 |
+| `repo_updates` | 仓库更新记录（随保留期自动清理） |
+| `app_settings` | 应用设置（保留期、SearXNG 地址、清理时间等） |
+
+## 四.1、存量部署升级（新增全网搜索数据源）
+
+旧版本升级到支持全网搜索的版本时，执行一次枚举扩展脚本（ENUM 追加值为纯元数据变更，瞬间完成，不影响现有数据）：
+
+```bash
+mysql -u root -p github_secret_hunter < /var/www/html/github-secret-hunter/sql/upgrade_web_search_sources.sql
+```
+
+全新部署直接导入 `sql/schema.sql` 即可，无需本脚本。
 
 ---
 
 ## 五、安全说明
 
 - 密码：bcrypt(cost=12)，首次登录强制改密
+- 登录验证码：GD 图形验证码，一次性使用 + 有效期限制，难度后台可调（默认 6 位数字+字母）
 - 防爆破：连续失败 5 次锁定 15 分钟（可在 .env 调整）
 - 会话：不活动超时自动登出（.env 中 `SESSION_LIFETIME` 配置，默认 8 小时）
 - Token/通知配置：AES-256-GCM 认证加密存储（兼容解密历史 AES-256-CBC 数据）

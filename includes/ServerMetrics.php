@@ -178,6 +178,18 @@ class ServerMetrics
     }
 
     /**
+     * 仅磁盘分区列表（不做 CPU/网络采样、无补采样 sleep），供系统设置页取挂载点等轻量场景
+     * 非 Linux 环境返回空数组
+     * @return array<int, array{mount:string, device:string, total:int, free:int, percent:float}> 单位：字节
+     */
+    public static function diskList(): array {
+        if (!is_readable('/proc/mounts')) {
+            return [];
+        }
+        return self::diskInfo();
+    }
+
+    /**
      * 物理磁盘分区用量（/proc/mounts 中 /dev/* 挂载点，按挂载点去重）
      * @return array<int, array{mount:string, device:string, total:int, free:int, percent:float}> 单位：字节
      */

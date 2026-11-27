@@ -13,9 +13,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if (!Security::verifyCsrf($_POST['csrf_token'] ?? '')) {
         $error = '请求无效，请刷新页面重试。';
     } else {
-        $oldPassword = $_POST['old_password'] ?? '';
-        $newPassword = $_POST['new_password'] ?? '';
-        $confirmPassword = $_POST['confirm_password'] ?? '';
+        // post_raw：数组型提交返回空串而非 TypeError（密码字段不去除首尾空白）
+        $oldPassword = post_raw('old_password', 128);
+        $newPassword = post_raw('new_password', 128);
+        $confirmPassword = post_raw('confirm_password', 128);
 
         if ($newPassword !== $confirmPassword) {
             $error = '两次输入的新密码不一致。';
@@ -42,8 +43,8 @@ $csrf = Security::csrfToken();
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <script>(function(){try{var t=localStorage.getItem('sm-theme');if(!t){t=window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';}document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
-    <title>修改密码 - 敏感信息监测聚合平台</title>
+    <script<?= csp_script_attr() ?>>(function(){try{var t=localStorage.getItem('sm-theme');if(!t){t=window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';}document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+    <title>修改密码 - <?= Security::e(site_title()) ?></title>
     <link rel="stylesheet" href="assets/css/style.css">
 </head>
 <body>

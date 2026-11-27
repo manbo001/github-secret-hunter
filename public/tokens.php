@@ -19,13 +19,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $label = Validator::string($_POST['label'] ?? '', 64);
             $token = post_string('token', 300);
             $platform = $_POST['platform'] ?? 'github';
-            $validPlatforms = array_keys(PlatformSearch::PLATFORMS);
+            $validPlatforms = array_keys(PlatformSearch::tokenedSources());
             if (!in_array($platform, $validPlatforms, true)) {
                 $platform = 'github';
             }
-            // 平台感知的 Token 格式校验：github 用专用规则；gitee/gitcode 为 20-64 位字母数字/连字符
+            // 平台感知的 Token 格式校验：
+            //  github 用专用规则；gitee/gitcode 20-64 位字母数字/连字符；
+            //  google_cse 格式 "API_KEY|CX"（竖线分隔密钥与搜索引擎 ID）；brave 为订阅 Token
             if ($platform === 'github') {
                 $tokenOk = Validator::githubToken($token);
+            } elseif ($platform === 'google_cse') {
+                $tokenOk = (bool)preg_match('/^[A-Za-z0-9_\-]{20,120}\|[A-Za-z0-9_\-:.]{3,120}$/', $token);
+            } elseif ($platform === 'brave') {
+                $tokenOk = (bool)preg_match('/^[A-Za-z0-9_\-]{16,128}$/', $token);
             } else {
                 $tokenOk = (bool)preg_match('/^[A-Za-z0-9_-]{20,64}$/', $token);
             }
@@ -147,8 +153,8 @@ include __DIR__ . '/partials/header.php';
             <div class="form-group">
                 <label>所属平台</label>
                 <select name="platform">
-                    <?php foreach (PlatformSearch::PLATFORMS as $pk => $pv): ?>
-                        <option value="<?= Security::e($pk) ?>"><?= Security::e($pv[0]) ?></option>
+                    <?php foreach (PlatformSearch::tokenedSources() as $pk => $src): ?>
+                        <option value="<?= Security::e($pk) ?>"><?= Security::e($src['label']) ?></option>
                     <?php endforeach; ?>
                 </select>
             </div>
@@ -157,8 +163,11 @@ include __DIR__ . '/partials/header.php';
                 <input type="text" name="label" required maxlength="64" placeholder="如：个人主账号 Token">
             </div>
             <div class="form-group">
-                <label>Token</label>
+                <label>Token / API Key</label>
                 <input type="password" name="token" required maxlength="300" placeholder="平台个人访问令牌">
+                <small style="display:block;color:var(--text-2);font-size:12px;margin-top:6px;">
+                    Google 搜索：填 <code>API_KEY|搜索引擎ID(CX)</code>（竖线分隔）；Brave：填订阅 Token（X-Subscription-Token 值）。
+                </small>
             </div>
         </div>
         <button type="submit" class="btn btn-primary">添加 Token</button>
@@ -186,10 +195,9 @@ include __DIR__ . '/partials/header.php';
                     <td>
                         <?php $bound = $monitorsByToken[(int)$t['id']] ?? [];
                                $boundTasks = $tasksByToken[(int)$t['id']] ?? []; ?>
-                        <form method="post" style="display:inline"
+                        <form method="post" style="display:inline" data-token-delete="1"
                               data-bound-monitors="<?= Security::e(json_encode($bound, JSON_UNESCAPED_UNICODE)) ?>"
-                              data-bound-tasks="<?= Security::e(json_encode($boundTasks, JSON_UNESCAPED_UNICODE)) ?>"
-                              onsubmit="return tokenDeleteConfirm(this);">
+                              data-bound-tasks="<?= Security::e(json_encode($boundTasks, JSON_UNESCAPED_UNICODE)) ?>">
                             <input type="hidden" name="csrf_token" value="<?= Security::e($csrf) ?>">
                             <input type="hidden" name="action" value="delete">
                             <input type="hidden" name="id" value="<?= (int)$t['id'] ?>">
@@ -203,7 +211,7 @@ include __DIR__ . '/partials/header.php';
         </div>
     <?php endif; ?>
 </div>
-<script>
+<script<?= csp_script_attr() ?>>
 function tokenDeleteConfirm(form) {
     var monitors = [], tasks = [];
     try { monitors = JSON.parse(form.dataset.boundMonitors || '[]'); } catch (e) {}

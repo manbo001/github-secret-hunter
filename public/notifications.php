@@ -357,7 +357,7 @@ include __DIR__ . '/partials/header.php';
                             <input type="hidden" name="id" value="<?= (int)$c['id'] ?>">
                             <button type="submit" class="btn btn-secondary"><?= $c['enabled'] ? '禁用' : '启用' ?></button>
                         </form>
-                        <form method="post" style="display:inline" onsubmit="return confirm('确认删除？');">
+                        <form method="post" style="display:inline" data-confirm="确认删除该推送渠道？">
                             <input type="hidden" name="csrf_token" value="<?= Security::e($csrf) ?>">
                             <input type="hidden" name="action" value="delete">
                             <input type="hidden" name="id" value="<?= (int)$c['id'] ?>">
@@ -372,7 +372,7 @@ include __DIR__ . '/partials/header.php';
     <?php endif; ?>
 </div>
 
-<script>
+<script<?= csp_script_attr() ?>>
 document.getElementById('channelType').addEventListener('change', function() {
     const isEmail = this.value === 'email';
     document.getElementById('webhookFields').style.display = isEmail ? 'none' : 'block';

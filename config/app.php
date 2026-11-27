@@ -67,6 +67,12 @@ return [
         // SSRF 白名单默认覆盖三个平台基址（.env 可扩展通知 webhook / SMTP 域名）
         'ssrf_allowed_hosts' => array_map('trim', explode(',', env('SSRF_ALLOWED_HOSTS', 'api.github.com,gitee.com,api.gitcode.com'))),
     ],
+    // 登录验证码：难度 easy / standard（默认 6 位数字+字母）/ hard；TTL 为有效期秒数
+    // 部署后可在「系统设置 → 登录验证码」动态调整（存入数据库，优先级高于此处）
+    'captcha' => [
+        'difficulty' => env('CAPTCHA_DIFFICULTY', 'standard'),
+        'ttl'        => max(60, (int) env('CAPTCHA_TTL', 300)),
+    ],
     'github' => [
         'rate_limit' => (int) env('GITHUB_RATE_LIMIT', 30),
         'api_base'   => 'https://api.github.com',

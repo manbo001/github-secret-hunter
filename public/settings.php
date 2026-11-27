@@ -10,7 +10,8 @@ $message = '';
 $msgType = 'success';
 
 // 当前磁盘分区列表：POST 保存校验与告警范围下拉都依赖，必须先于 POST 处理取好
-$serverDisks = ServerMetrics::snapshot()['disks'] ?? [];
+// （用轻量 diskList：只读 /proc/mounts + 用量，不做 CPU/网络采样，避免页面加载偶发 0.4s 补采样等待）
+$serverDisks = ServerMetrics::diskList();
 
 // 会话不活动超时可选项（分钟 => 标签；0 = 不自动登出）
 $sessionOptions = [
@@ -203,7 +204,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 }
                 if ($ptype === 'none') {
                     Settings::set('github_proxy', '');
-                    $message = '已关闭 GitHub 代理，API 将直连。';
+                    $message = '已关闭出站代理，各数据源将直连。';
                 } else {
                     $cfg = json_encode([
                         'type'     => $ptype,
@@ -213,7 +214,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         'pass_enc' => $passEnc,
                     ], JSON_UNESCAPED_UNICODE);
                     Settings::set('github_proxy', (string)$cfg);
-                    $message = 'GitHub 代理设置已保存（' . strtoupper($ptype) . ' ' . $phost . ':' . $pport . '），对新发起的 API 请求立即生效。';
+                    $message = '出站代理设置已保存（' . strtoupper($ptype) . ' ' . $phost . ':' . $pport . '），对新发起的请求立即生效。';
                 }
                 $msgType = 'success';
                 audit_log('github_proxy_updated', ['type' => $ptype, 'host' => $phost, 'port' => $pport], $userId);
@@ -221,6 +222,43 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 // 测试连接：保存当前配置后立即自检
                 if ($action === 'test_proxy' && $ptype !== 'none') {
                     $test = (new GitHubClient(''))->testConnection();
+                    $message .= ' 测试结果：' . ($test['ok'] ? '通过 — ' : '失败 — ') . $test['message'];
+                    if (!$test['ok']) {
+                        $msgType = 'error';
+                    }
+                }
+            }
+        } elseif ($action === 'save_captcha') {
+            // 登录验证码难度（写入 app_settings，优先级高于 .env 的 CAPTCHA_DIFFICULTY）
+            $d = post_string('captcha_difficulty', 16);
+            if (!in_array($d, ['easy', 'standard', 'hard'], true)) {
+                $d = 'standard';
+            }
+            Settings::set('captcha_difficulty', $d);
+            $message = '登录验证码难度已更新：' . Captcha::label($d) . '，下次进入登录页立即生效。';
+            $msgType = 'success';
+            audit_log('captcha_difficulty_updated', ['difficulty' => $d], $userId);
+        } elseif ($action === 'save_searxng' || $action === 'test_searxng') {
+            // SearXNG 聚合搜索服务地址（自托管，任务下发页的「SearXNG 聚合」数据源使用）
+            // 该地址由管理员显式配置（可为本机/内网地址），配置动作本身即授权，不走公网 SSRF 白名单
+            $sxUrl = post_string('searxng_url', 300);
+            if ($sxUrl !== '') {
+                $sxScheme = strtolower((string)parse_url($sxUrl, PHP_URL_SCHEME));
+                $sxHost = parse_url($sxUrl, PHP_URL_HOST);
+                if (!in_array($sxScheme, ['http', 'https'], true) || $sxHost === false || $sxHost === null || $sxHost === '') {
+                    $message = 'SearXNG 服务地址格式不正确（需 http/https 完整地址）。';
+                    $msgType = 'error';
+                }
+            }
+            if ($msgType !== 'error') {
+                Settings::set('searxng_url', $sxUrl);
+                $message = $sxUrl === ''
+                    ? '已清空 SearXNG 服务地址，「SearXNG 聚合」数据源将不可用。'
+                    : 'SearXNG 服务地址已保存：' . $sxUrl;
+                $msgType = 'success';
+                audit_log('searxng_url_updated', ['url' => $sxUrl], $userId);
+                if ($action === 'test_searxng' && $sxUrl !== '') {
+                    $test = PlatformSearch::testSearxng();
                     $message .= ' 测试结果：' . ($test['ok'] ? '通过 — ' : '失败 — ') . $test['message'];
                     if (!$test['ok']) {
                         $msgType = 'error';
@@ -265,6 +303,14 @@ $alertCpu = (int)Settings::get('alert_cpu', '0');
 $alertMem = (int)Settings::get('alert_mem', '0');
 $alertDisk = (int)Settings::get('alert_disk', '0');
 $alertDiskMount = Settings::get('alert_disk_mount', '');
+
+// SearXNG 聚合搜索服务地址（自托管，网页级数据源）
+$searxngUrl = Settings::get('searxng_url', '');
+
+// 登录验证码难度当前生效值：后台设置优先，未设置时取 .env 默认
+$dbCaptcha = Settings::get('captcha_difficulty', '');
+$captchaEffective = $dbCaptcha !== '' && in_array($dbCaptcha, ['easy', 'standard', 'hard'], true) ? $dbCaptcha : 'standard';
+$captchaSource = $dbCaptcha !== '' && in_array($dbCaptcha, ['easy', 'standard', 'hard'], true) ? '后台设置' : '.env 默认值';
 include __DIR__ . '/partials/header.php';
 ?>
 <?php if ($message): ?>
@@ -312,10 +358,10 @@ include __DIR__ . '/partials/header.php';
         <button type="submit" class="btn btn-primary"><?= $hasFavicon ? '更换图标' : '上传图标' ?></button>
     </form>
     <?php if ($hasFavicon): ?>
-        <form method="post" style="margin-top:12px;">
+        <form method="post" style="margin-top:12px;" data-confirm="确认删除网站图标？">
             <input type="hidden" name="csrf_token" value="<?= Security::e($csrf) ?>">
             <input type="hidden" name="action" value="delete_favicon">
-            <button type="submit" class="btn btn-danger" onclick="return confirm('确认删除网站图标？');">删除图标</button>
+            <button type="submit" class="btn btn-danger">删除图标</button>
         </form>
     <?php endif; ?>
 </div>
@@ -383,9 +429,10 @@ include __DIR__ . '/partials/header.php';
 </div>
 
 <div class="card">
-    <h3>GitHub 代理设置</h3>
+    <h3>出站代理设置</h3>
     <p style="color:var(--text-2);font-size:14px;margin-bottom:16px;">
-        仅对 GitHub API 生效（搜索 / 复查 / 仓库监控）；Gitee 与 GitCode 始终直连。
+        对 GitHub 与全部境外搜索源生效（GitHub / Sourcegraph / grep.app / Google 搜索 / Brave 搜索，
+        含搜索、复查与仓库监控）；Gitee、GitCode 与 SearXNG（自托管）始终直连。
         代理认证为可选项，留空密码则保留原有密码。保存后对新发起的请求立即生效。
     </p>
     <form method="post">
@@ -421,6 +468,49 @@ include __DIR__ . '/partials/header.php';
         </div>
         <button type="submit" name="action" value="save_proxy" class="btn btn-primary">保存设置</button>
         <button type="submit" name="action" value="test_proxy" class="btn btn-secondary">测试连接</button>
+    </form>
+</div>
+
+<div class="card">
+    <h3>登录验证码</h3>
+    <p style="color:var(--text-2);font-size:14px;margin-bottom:16px;">
+        登录页图形验证码，防止脚本对登录接口的自动化穷举。验证码一次性使用，输错后需刷新重输。
+        难度越高字符越多、干扰越强；「困难」档区分大小写。保存后下次进入登录页立即生效。
+    </p>
+    <form method="post">
+        <input type="hidden" name="csrf_token" value="<?= Security::e($csrf) ?>">
+        <input type="hidden" name="action" value="save_captcha">
+        <div class="form-group">
+            <label>验证码难度</label>
+            <select name="captcha_difficulty">
+                <option value="easy" <?= $captchaEffective === 'easy' ? 'selected' : '' ?>><?= Security::e(Captcha::label('easy')) ?></option>
+                <option value="standard" <?= $captchaEffective === 'standard' ? 'selected' : '' ?>><?= Security::e(Captcha::label('standard')) ?></option>
+                <option value="hard" <?= $captchaEffective === 'hard' ? 'selected' : '' ?>><?= Security::e(Captcha::label('hard')) ?></option>
+            </select>
+        </div>
+        <button type="submit" class="btn btn-primary">保存</button>
+        <small style="color:var(--text-3);font-size:12px;margin-left:12px;">当前生效值来自：<?= Security::e($captchaSource) ?></small>
+    </form>
+</div>
+
+<div class="card">
+    <h3>SearXNG 聚合搜索</h3>
+    <p style="color:var(--text-2);font-size:14px;margin-bottom:16px;">
+        自托管元搜索，一个数据源聚合 Google / Bing / 百度 / DuckDuckGo 等主流引擎，无配额限制。
+        部署 SearXNG 后需在其 <code>settings.yml</code> 的 <code>search.formats</code> 中加入 <code>json</code>。
+        此处填写本站可访问的 SearXNG 服务地址（可为本机/内网地址，如 <code>http://127.0.0.1:8080</code>），
+        保存后「任务下发」页即出现「SearXNG 聚合」数据源；留空则该数据源不可用。
+    </p>
+    <form method="post">
+        <input type="hidden" name="csrf_token" value="<?= Security::e($csrf) ?>">
+        <div class="form-row">
+            <div class="form-group">
+                <label>服务地址</label>
+                <input type="text" name="searxng_url" maxlength="300" value="<?= Security::e($searxngUrl) ?>" placeholder="http://127.0.0.1:8080">
+            </div>
+        </div>
+        <button type="submit" name="action" value="save_searxng" class="btn btn-primary">保存设置</button>
+        <button type="submit" name="action" value="test_searxng" class="btn btn-secondary">测试连接</button>
     </form>
 </div>
 
@@ -492,7 +582,7 @@ include __DIR__ . '/partials/header.php';
     </table>
 
     <?php if ($stats['expired_tasks'] > 0): ?>
-        <form method="post" style="margin-top:16px;" onsubmit="return confirm('确认立即清理所有过期数据？此操作不可恢复。');">
+        <form method="post" style="margin-top:16px;" data-confirm="确认立即清理所有过期数据？此操作不可恢复。">
             <input type="hidden" name="csrf_token" value="<?= Security::e($csrf) ?>">
             <input type="hidden" name="action" value="clean_now">
             <button type="submit" class="btn btn-danger">立即清理过期数据（<?= (int)$stats['expired_tasks'] ?> 个任务）</button>
@@ -506,6 +596,9 @@ include __DIR__ . '/partials/header.php';
         <tr><td>任务总数</td><td><?= (int)$stats['total_tasks'] ?> 个</td></tr>
         <tr><td>任务结果总数</td><td><?= (int)$stats['total_results'] ?> 条</td></tr>
         <tr><td>已过期待清理任务</td><td><?= (int)$stats['expired_tasks'] ?> 个</td></tr>
+        <tr><td>过期监控更新记录</td><td><?= (int)($stats['expired_repo_updates'] ?? 0) ?> 条</td></tr>
+        <tr><td>过期审计日志</td><td><?= (int)($stats['expired_audit_logs'] ?? 0) ?> 条</td></tr>
+        <tr><td>过期通知日志</td><td><?= (int)($stats['expired_notification_logs'] ?? 0) ?> 条</td></tr>
     </table>
 </div>
 <?php include __DIR__ . '/partials/footer.php'; ?>

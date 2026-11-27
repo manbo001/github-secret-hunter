@@ -235,6 +235,24 @@ class Notifier
     }
 
     // ---------------- 邮件（内置 SMTP，无外部依赖）----------------
+
+    /**
+     * Markdown → 纯文本降级（邮件为 text/plain，模板里的
+     * [text](url)、**加粗**、`code`、### 标题等语法降级为可读文本）
+     */
+    private static function markdownToText(string $s): string {
+        // [text](url) → text (url)
+        $s = preg_replace('/\[([^\]]*)\]\(([^)\s]+)\)/', '$1 ($2)', $s);
+        // **bold** / __bold__ → bold
+        $s = preg_replace('/\*\*([^*]+)\*\*/', '$1', $s);
+        $s = preg_replace('/__([^_]+)__/', '$1', $s);
+        // `code` → code
+        $s = preg_replace('/`([^`]*)`/', '$1', $s);
+        // 行首标题井号 ### xxx → xxx
+        $s = preg_replace('/^#{1,6}\s+/m', '', $s);
+        return (string)$s;
+    }
+
     private static function sendEmail(array $config, string $title, string $message): array {
         $host = str_replace(["\r", "\n"], '', (string)($config['smtp_host'] ?? ''));
         $port = (int)($config['smtp_port'] ?? 25);
@@ -298,6 +316,9 @@ class Notifier
             if (!str_starts_with(trim($dataResp), '354')) {
                 throw new RuntimeException('DATA 命令失败: ' . trim($dataResp));
             }
+
+            // 邮件正文为纯文本，模板中的 Markdown 语法降级为可读文本
+            $message = self::markdownToText($message);
 
             $body = "Subject: =?UTF-8?B?" . base64_encode($title) . "?=\r\n";
             $body .= "From: {$from}\r\n";

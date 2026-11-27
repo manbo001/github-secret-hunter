@@ -25,11 +25,15 @@ $recentTasks = $recentStmt->fetchAll();
 
 // ---------- 图表数据 ----------
 $PLATFORM_COLORS = [
-    'github'  => '#3565e0',
-    'gitee'   => '#d64550',
-    'gitcode' => '#8b5cf6',
+    'github'      => '#3565e0',
+    'gitee'       => '#d64550',
+    'gitcode'     => '#8b5cf6',
+    'sourcegraph' => '#0e9aa7',
+    'grepapp'     => '#e0a135',
+    'searxng'     => '#4caf7d',
+    'google_cse'  => '#f2711c',
+    'brave'       => '#fb542b',
 ];
-$PLATFORM_NAMES = ['github' => 'GitHub', 'gitee' => 'Gitee', 'gitcode' => 'GitCode'];
 $STATUS_COLORS = [
     'completed' => '#2e9464',
     'running'   => '#3565e0',
@@ -69,7 +73,7 @@ foreach ($platStmt->fetchAll() as $row) {
 }
 $byPlatform = [];
 foreach ($PLATFORM_COLORS as $pk => $color) {
-    $byPlatform[] = ['key' => $pk, 'name' => $PLATFORM_NAMES[$pk], 'color' => $color, 'count' => $platMap[$pk] ?? 0];
+    $byPlatform[] = ['key' => $pk, 'name' => PlatformSearch::label($pk), 'color' => $color, 'count' => $platMap[$pk] ?? 0];
 }
 
 // 任务状态分布（含零值状态）
@@ -280,7 +284,7 @@ include __DIR__ . '/partials/header.php';
         </div>
     </div>
 </div>
-<script>
+<script<?= csp_script_attr() ?>>
 // 服务器状态每 5 秒轮询刷新（API 只读，登录会话内访问）
 function srvColor(p) { return p < 60 ? 'var(--success)' : (p < 85 ? 'var(--warning)' : 'var(--danger)'); }
 function srvFmt(b) {

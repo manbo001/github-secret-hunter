@@ -69,8 +69,8 @@ class RepoMonitorWorker
             return;
         }
 
-        // 平台 API 速率保护：按令牌独立配额（与搜索任务同规格），超限本轮顺延
-        if (!Security::rateLimit('platform_search_api_t' . (int)$monitor['token_id'], 25, 60)) {
+        // 平台 API 速率保护：按令牌独立配额（与搜索任务同规格，键含平台前缀），超限本轮顺延
+        if (!Security::rateLimit('platform_search_api_' . (string)($monitor['platform'] ?? 'github') . '_t' . (int)$monitor['token_id'], 25, 60)) {
             db()->prepare('UPDATE repo_monitors SET next_check_at = DATE_ADD(NOW(), INTERVAL 5 SECOND) WHERE id = ?')
                 ->execute([$monitorId]);
             return;
@@ -151,13 +151,6 @@ class RepoMonitorWorker
 
     private static function notifyUpdate(array $monitor, array $newItems): void {
         try {
-            $stmt = db()->prepare('SELECT * FROM notification_channels WHERE user_id = ? AND enabled = 1');
-            $stmt->execute([$monitor['user_id']]);
-            $channels = $stmt->fetchAll();
-            if (empty($channels)) {
-                return;
-            }
-
             $latest = $newItems[0];
             $msg = "本次共 **" . count($newItems) . "** 条新提交，最新：\n"
                 . '**最新提交：** `' . substr((string)$latest['sha'], 0, 12) . "`\n"
@@ -173,23 +166,13 @@ class RepoMonitorWorker
                 $link = "\n---\n[查看监控详情]({$baseUrl}/repo_monitor.php)";
             }
 
-            foreach ($channels as $ch) {
-                try {
-                    $config = json_decode(Crypto::decrypt($ch['config_encrypted']), true);
-                    $res = Notifier::send(
-                        $ch['channel_type'],
-                        $config,
-                        PlatformSearch::label((string)($monitor['platform'] ?? 'github')) . ' 仓库更新提醒',
-                        $msg,
-                        ['query' => $monitor['repo'], 'count' => 1, 'time' => date('Y-m-d H:i:s'), 'link' => $link],
-                        'repo'
-                    );
-                    db()->prepare('INSERT INTO notification_logs (channel_id, result_id, status, response) VALUES (?, NULL, ?, ?)')
-                        ->execute([$ch['id'], $res['success'] ? 'success' : 'failed', $res['response']]);
-                } catch (Throwable $e) {
-                    // 单个渠道失败不影响其他
-                }
-            }
+            Notifier::pushToAllChannels(
+                (int)$monitor['user_id'],
+                PlatformSearch::label((string)($monitor['platform'] ?? 'github')) . ' 仓库更新提醒',
+                $msg,
+                ['query' => (string)$monitor['repo'], 'count' => 1, 'time' => date('Y-m-d H:i:s'), 'link' => $link],
+                'repo'
+            );
         } catch (Throwable $e) {
             error_log('RepoMonitorWorker::notifyUpdate failed: ' . $e->getMessage());
         }

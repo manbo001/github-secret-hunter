@@ -48,7 +48,10 @@ header('X-Content-Type-Options: nosniff');
 header('X-Frame-Options: DENY');
 header('Referrer-Policy: no-referrer');
 header('X-XSS-Protection: 1; mode=block');
-header("Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'");
+// CSP：内联 script 走 per-request nonce 白名单（消除 'unsafe-inline' script 向量）；
+// style-src 保留 'unsafe-inline'——全站大量内联 style 属性，收紧收益低
+$GLOBALS['csp_nonce'] = bin2hex(random_bytes(16));
+header("Content-Security-Policy: default-src 'self'; script-src 'self' 'nonce-" . $GLOBALS['csp_nonce'] . "'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'");
 if ($isHttps) {
     header('Strict-Transport-Security: max-age=31536000; includeSubDomains');
 }
@@ -151,6 +154,16 @@ function post_raw(string $key, int $max = 512): string {
 function redirect(string $url): void {
     header('Location: ' . $url);
     exit;
+}
+
+/**
+ * 内联 <script> 的 CSP nonce 属性。
+ * CSP 的 script-src 已收紧为 'self' + nonce 白名单：页面上所有内联 <script>
+ * 必须带上本属性才会被执行，第三方注入的内联脚本因拿不到 nonce 而失效。
+ * 用法：<script<?= csp_script_attr() ?>>...</script>
+ */
+function csp_script_attr(): string {
+    return ' nonce="' . ($GLOBALS['csp_nonce'] ?? '') . '"';
 }
 
 /**

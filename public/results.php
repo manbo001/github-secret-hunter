@@ -28,7 +28,7 @@ if ($taskId > 0) {
 
 // 平台筛选
 $platformFilter = (string)($_GET['platform'] ?? '');
-$hasPlatformFilter = in_array($platformFilter, array_keys(PlatformSearch::PLATFORMS), true);
+$hasPlatformFilter = in_array($platformFilter, array_keys(PlatformSearch::SOURCES), true);
 if ($hasPlatformFilter) {
     $where .= ' AND sr.platform = ?';
     $params[] = $platformFilter;
@@ -63,16 +63,21 @@ try {
     $total = (int)$countStmt->fetchColumn();
     $totalPages = max(1, (int)ceil($total / $perPage));
 
-    // 查询结果
+    // 查询结果（LIMIT/OFFSET 一并参数化，禁止字符串内插）
     $stmt = db()->prepare(
         "SELECT sr.*, st.query as task_query
          FROM search_results sr
          JOIN search_tasks st ON sr.task_id = st.id
          WHERE {$where}
          ORDER BY sr.found_at DESC
-         LIMIT {$perPage} OFFSET {$offset}"
+         LIMIT ? OFFSET ?"
     );
-    $stmt->execute($params);
+    foreach ($params as $i => $p) {
+        $stmt->bindValue($i + 1, $p, is_int($p) ? PDO::PARAM_INT : PDO::PARAM_STR);
+    }
+    $stmt->bindValue(count($params) + 1, $perPage, PDO::PARAM_INT);
+    $stmt->bindValue(count($params) + 2, $offset, PDO::PARAM_INT);
+    $stmt->execute();
     $results = $stmt->fetchAll();
 } catch (Throwable $e) {
     error_log('results.php query failed: ' . $e->getMessage());
@@ -95,7 +100,7 @@ $taskList = $taskList->fetchAll();
 
 include __DIR__ . '/partials/header.php';
 ?>
-<script>
+<script<?= csp_script_attr() ?>>
 function setFilter(key, val) {
     const u = new URLSearchParams(location.search);
     if (val) { u.set(key, val); } else { u.delete(key); }
@@ -109,10 +114,10 @@ function setFilter(key, val) {
         <span style="font-size:13px;color:var(--text-2);">平台：</span>
         <a href="?<?= http_build_query(array_filter(['per_page' => $perPage])) ?>"
            class="badge <?= !$hasPlatformFilter ? 'badge-info' : 'badge-secondary' ?>" style="padding:4px 12px;">全部</a>
-        <?php foreach (PlatformSearch::PLATFORMS as $pk => $pv): ?>
+        <?php foreach (PlatformSearch::SOURCES as $pk => $src): ?>
             <a href="?<?= http_build_query(array_filter(['per_page' => $perPage, 'platform' => $pk])) ?>"
                class="badge <?= ($hasPlatformFilter && $platformFilter === $pk) ? 'badge-info' : 'badge-secondary' ?>" style="padding:4px 12px;">
-                <?= Security::e($pv[0]) ?>（<?= (int)($platformCounts[$pk] ?? 0) ?>）
+                <?= Security::e($src['label']) ?>（<?= (int)($platformCounts[$pk] ?? 0) ?>）
             </a>
         <?php endforeach; ?>
         <span style="font-size:13px;color:var(--text-2);margin-left:12px;">任务：</span>

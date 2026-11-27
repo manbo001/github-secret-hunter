@@ -66,7 +66,8 @@ class GitHubClient
             ],
             CURLOPT_HEADER => true,            // 响应包含头，用于解析速率限制
             CURLOPT_TIMEOUT => $this->timeout,
-            CURLOPT_CONNECTTIMEOUT => 15,
+            // 走代理时链路首拨可能较慢（远程节点拨号），放宽连接超时吸收抖动；总超时仍受 timeout 约束
+            CURLOPT_CONNECTTIMEOUT => empty($this->proxyCurlOptions()) ? 15 : 30,
             // 智能超时：只要速度不低于 1KB/s 就允许继续传（大响应+慢链路），
             // 连续 30 秒低于该速度才判定为真卡死并中断
             CURLOPT_LOW_SPEED_LIMIT => 1024,
@@ -171,7 +172,8 @@ class GitHubClient
                 'User-Agent: SecretMonitor-Aggregator',
             ],
             CURLOPT_TIMEOUT => $this->timeout,
-            CURLOPT_CONNECTTIMEOUT => 15,
+            // 走代理时链路首拨可能较慢（远程节点拨号），放宽连接超时吸收抖动
+            CURLOPT_CONNECTTIMEOUT => 30,
             CURLOPT_LOW_SPEED_LIMIT => 1024,
             CURLOPT_LOW_SPEED_TIME => 30,
             // 与 searchCode 一致：弱网强制 HTTP/1.1，避免监控被 h2 流重置反复打断
@@ -226,42 +228,11 @@ class GitHubClient
     }
 
     /**
-     * 读取 GitHub 代理配置（app_settings.github_proxy，JSON）
-     * 仅对 GitHub API 生效；Gitee/GitCode 不走代理
+     * 读取出站代理配置（app_settings.github_proxy，JSON）
+     * 逻辑集中在 PlatformSearch::proxyCurlOptions()：对 GitHub 与全部境外数据源生效
      */
     private function proxyCurlOptions(): array {
-        $opts = [];
-        try {
-            $cfg = Settings::get('github_proxy', '');
-        } catch (Throwable $e) {
-            return $opts;
-        }
-        if ($cfg === '') {
-            return $opts;
-        }
-        $p = json_decode($cfg, true);
-        if (!is_array($p) || ($p['type'] ?? 'none') === 'none' || empty($p['host']) || empty($p['port'])) {
-            return $opts;
-        }
-        $scheme = match ($p['type']) {
-            'socks5' => 'socks5h://',   // 域名解析也走代理，避免本地 DNS 污染
-            'https'  => 'https://',
-            default  => 'http://',
-        };
-        $opts[CURLOPT_PROXY] = $scheme . $p['host'] . ':' . (int)$p['port'];
-        if (!empty($p['user'])) {
-            $opts[CURLOPT_PROXYAUTH] = CURLAUTH_BASIC;
-            $pass = '';
-            if (!empty($p['pass_enc'])) {
-                try {
-                    $pass = Crypto::decrypt($p['pass_enc']);
-                } catch (Throwable $e) {
-                    $pass = '';
-                }
-            }
-            $opts[CURLOPT_PROXYUSERPWD] = $p['user'] . ':' . $pass;
-        }
-        return $opts;
+        return PlatformSearch::proxyCurlOptions();
     }
 
     /**

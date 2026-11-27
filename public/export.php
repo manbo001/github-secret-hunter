@@ -9,7 +9,7 @@ $userId = Auth::id();
 $format = $_GET['format'] ?? 'csv';
 $taskId = (int)($_GET['task_id'] ?? 0);
 $platformFilter = (string)($_GET['platform'] ?? '');
-$hasPlatformFilter = in_array($platformFilter, array_keys(PlatformSearch::PLATFORMS), true);
+$hasPlatformFilter = in_array($platformFilter, array_keys(PlatformSearch::SOURCES), true);
 
 // 构建查询条件
 $where = 'st.user_id = ?';
@@ -31,7 +31,6 @@ $stmt = db()->prepare(
      ORDER BY sr.found_at DESC"
 );
 $stmt->execute($params);
-$results = $stmt->fetchAll(PDO::FETCH_ASSOC);
 
 $filename = 'platform_secret_results_' . date('Ymd_His');
 
@@ -51,7 +50,18 @@ switch ($format) {
     case 'json':
         header('Content-Type: application/json; charset=utf-8');
         header('Content-Disposition: attachment; filename="' . $filename . '.json"');
-        echo json_encode($results, JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT);
+        // 流式输出：逐行 fetch + 手工拼接 JSON 数组，内存占用与结果量解耦
+        echo "[\n";
+        $first = true;
+        while ($r = $stmt->fetch(PDO::FETCH_ASSOC)) {
+            if (!$first) {
+                echo ",\n";
+            }
+            $first = false;
+            echo json_encode($r, JSON_UNESCAPED_UNICODE);
+            flush();
+        }
+        echo "\n]";
         break;
 
     case 'excel':
@@ -61,7 +71,7 @@ switch ($format) {
         echo "\xEF\xBB\xBF"; // BOM for UTF-8
         echo '<table border="1">';
         echo '<tr><th>ID</th><th>平台</th><th>搜索关键词</th><th>仓库</th><th>文件路径</th><th>URL</th><th>命中片段</th><th>评分</th><th>发现时间</th></tr>';
-        foreach ($results as $r) {
+        while ($r = $stmt->fetch(PDO::FETCH_ASSOC)) {
             echo '<tr>';
             echo '<td>' . (int)$r['id'] . '</td>';
             echo '<td>' . htmlspecialchars(csv_safe(PlatformSearch::label($r['platform'] ?? 'github')), ENT_QUOTES, 'UTF-8') . '</td>';
@@ -73,6 +83,7 @@ switch ($format) {
             echo '<td>' . htmlspecialchars(csv_safe((string)($r['score'] ?? '')), ENT_QUOTES, 'UTF-8') . '</td>';
             echo '<td>' . htmlspecialchars(csv_safe($r['found_at']), ENT_QUOTES, 'UTF-8') . '</td>';
             echo '</tr>';
+            flush();
         }
         echo '</table>';
         break;
@@ -85,7 +96,7 @@ switch ($format) {
         $out = fopen('php://output', 'w');
         // 显式 escape 参数（PHP 8.4 起省略已弃用）
         fputcsv($out, ['ID', '平台', '搜索关键词', '仓库', '文件路径', 'URL', '命中片段', '评分', '发现时间'], ',', '"', '\\');
-        foreach ($results as $r) {
+        while ($r = $stmt->fetch(PDO::FETCH_ASSOC)) {
             fputcsv($out, [
                 $r['id'],
                 PlatformSearch::label($r['platform'] ?? 'github'),

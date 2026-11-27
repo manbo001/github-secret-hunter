@@ -35,6 +35,10 @@ class Security
 
     /**
      * 获取 SSRF 白名单（兼容 $GLOBALS['config'] 异常的情况）
+     * 合并两部分：
+     *  - .env 配置的自定义域名（通知 webhook / SMTP 等）
+     *  - 内置数据源 API 域名（PlatformSearch 注册表常量，非用户输入），
+     *    使新增搜索源开箱可用，无需用户手改 .env
      */
     private static function getAllowedHosts(): array {
         $allowed = $GLOBALS['config']['security']['ssrf_allowed_hosts'] ?? null;
@@ -42,7 +46,10 @@ class Security
             $raw = getenv('SSRF_ALLOWED_HOSTS') ?: ($_ENV['SSRF_ALLOWED_HOSTS'] ?? 'api.github.com');
             $allowed = array_map('trim', explode(',', $raw));
         }
-        return $allowed;
+        return array_values(array_unique(array_merge(
+            $allowed,
+            PlatformSearch::builtinApiHosts()
+        )));
     }
 
     /**
@@ -72,13 +79,22 @@ class Security
         foreach (self::getAllowedHosts() as $allowedHost) {
             $allowedHost = strtolower(trim($allowedHost));
             if ($allowedHost !== '' && ($host === $allowedHost || str_ends_with($host, '.' . $allowedHost))) {
-                // 域名的全部解析结果都不得落入内网段
+                // 域名的全部解析结果（A + AAAA）都不得落入内网段：
+                // gethostbynamel 只返回 A 记录，若只查 A 记录，指向内网的 AAAA 记录会被漏判
                 $ips = gethostbynamel($host);
                 if (!$ips) {
+                    $ips = [];
+                }
+                foreach (@dns_get_record($host, DNS_AAAA) ?: [] as $rec) {
+                    if (!empty($rec['ipv6'])) {
+                        $ips[] = $rec['ipv6'];
+                    }
+                }
+                if (empty($ips)) {
                     return false;
                 }
                 foreach ($ips as $ip) {
-                    if (self::isInternalIp($ip)) {
+                    if (self::isInternalIp((string)$ip)) {
                         return false;
                     }
                 }
@@ -89,26 +105,43 @@ class Security
     }
 
     /**
-     * 判断是否为内网 IP
+     * 判断是否为内网 IP（IPv4 + IPv6 全覆盖）
      */
     public static function isInternalIp(string $ip): bool {
+        $ip = trim($ip);
         if (!filter_var($ip, FILTER_VALIDATE_IP)) {
             return true; // 无法解析视为危险
         }
-        $privateRanges = [
-            '10.0.0.0/8',
-            '172.16.0.0/12',
-            '192.168.0.0/16',
-            '127.0.0.0/8',
-            '169.254.0.0/16',
-            '0.0.0.0/8',
-            '100.64.0.0/10',   // 运营商级 NAT 段：覆盖阿里云元数据服务 100.100.100.200
-            '::1/128',
-            'fc00::/7',
-            'fe80::/10',
+        if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
+            $privateRanges = [
+                '10.0.0.0/8',
+                '172.16.0.0/12',
+                '192.168.0.0/16',
+                '127.0.0.0/8',
+                '169.254.0.0/16',
+                '0.0.0.0/8',
+                '100.64.0.0/10',   // 运营商级 NAT 段：覆盖阿里云元数据服务 100.100.100.200
+            ];
+            foreach ($privateRanges as $range) {
+                if (self::ipInRange($ip, $range)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        // IPv6：inet_pton 后按前缀字节比对（ip2long 不支持 IPv6，旧实现整段失效）
+        $bin = @inet_pton($ip);
+        if ($bin === false) {
+            return true;
+        }
+        $privateV6 = [
+            '::1/128',     // 回环
+            '::/128',      // 未指定地址
+            'fc00::/7',    // ULA 内网段
+            'fe80::/10',   // 链路本地
         ];
-        foreach ($privateRanges as $range) {
-            if (self::ipInRange($ip, $range)) {
+        foreach ($privateV6 as $range) {
+            if (self::ipv6InRange($bin, $range)) {
                 return true;
             }
         }
@@ -127,6 +160,31 @@ class Security
             return ($ipLong & $maskLong) === ($subnetLong & $maskLong);
         }
         return $ip === $range;
+    }
+
+    /** IPv6 前缀匹配：$bin 为 inet_pton 后的 16 字节地址 */
+    private static function ipv6InRange(string $bin, string $range): bool {
+        [$subnet, $bits] = explode('/', $range, 2);
+        $subnetBin = @inet_pton($subnet);
+        if ($subnetBin === false || strlen($subnetBin) !== strlen($bin)) {
+            return false;
+        }
+        $bits = (int)$bits;
+        $bytes = intdiv($bits, 8);
+        if ($bytes > strlen($bin)) {
+            return false;
+        }
+        if (substr($bin, 0, $bytes) !== substr($subnetBin, 0, $bytes)) {
+            return false;
+        }
+        $rem = $bits % 8;
+        if ($rem > 0 && $bytes < strlen($bin)) {
+            $mask = (0xFF << (8 - $rem)) & 0xFF;
+            if (((ord($bin[$bytes]) ^ ord($subnetBin[$bytes])) & $mask) !== 0) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**

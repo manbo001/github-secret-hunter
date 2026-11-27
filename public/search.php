@@ -16,37 +16,50 @@ foreach ($tokens as $t) {
 }
 
 $presets = GitHubClient::presetQueries();
+// SearXNG 是否已配置服务地址（未配置时任务下发页隐藏该数据源选项）
+$searxngReady = Settings::get('searxng_url', '') !== '';
 $csrf = Security::csrfToken();
 include __DIR__ . '/partials/header.php';
 ?>
 <div class="card">
     <h3>发起搜索</h3>
     <?php if (empty($tokens)): ?>
-        <div class="alert alert-error">请先在 <a href="tokens.php">令牌设置</a> 页面添加至少一个 Token。</div>
-    <?php else: ?>
+        <div class="alert alert-error" style="margin-bottom:14px;">
+            尚未添加任何令牌：目前仅可使用免令牌数据源（Sourcegraph / grep.app / SearXNG）。
+            如需搜索 GitHub / Gitee / GitCode / Google / Brave，请先到 <a href="tokens.php">令牌设置</a> 添加令牌或 API Key。
+        </div>
+    <?php endif; ?>
         <form id="searchForm">
             <input type="hidden" name="csrf_token" value="<?= Security::e($csrf) ?>">
                 <div class="form-group">
-                    <label>选择 Token（平台随 Token 而定）</label>
-                    <select name="token_id" required>
-                        <?php foreach (PlatformSearch::PLATFORMS as $pk => $pv): ?>
+                    <label>选择数据源 / Token</label>
+                    <select name="token_id" id="sourceSelect" required>
+                        <?php foreach (PlatformSearch::SOURCES as $pk => $src): ?>
+                            <?php if (($src['token'] === 'none' || ($src['token'] === 'optional' && empty($tokensByPlatform[$pk]))) && !($pk === 'searxng' && !$searxngReady)): ?>
+                                <option value="s:<?= Security::e($pk) ?>"><?= Security::e($src['label']) ?>（无需令牌）</option>
+                            <?php endif; ?>
                             <?php if (!empty($tokensByPlatform[$pk])): ?>
-                                <optgroup label="<?= Security::e($pv[0]) ?>">
+                                <optgroup label="<?= Security::e($src['label']) ?>">
                                     <?php foreach ($tokensByPlatform[$pk] as $t): ?>
-                                        <option value="<?= (int)$t['id'] ?>"><?= Security::e($t['label']) ?> (••••<?= Security::e($t['token_hint']) ?>)</option>
+                                        <option value="t:<?= (int)$t['id'] ?>"><?= Security::e($t['label']) ?> (••••<?= Security::e($t['token_hint']) ?>)</option>
                                     <?php endforeach; ?>
                                 </optgroup>
                             <?php endif; ?>
                         <?php endforeach; ?>
                     </select>
+                    <small style="display:block;color:var(--text-2);font-size:12px;margin-top:6px;">
+                        Sourcegraph / grep.app 无需令牌，选择即搜；SearXNG 需先在「系统设置」配置服务地址（配置后出现在上方下拉）；
+                        GitHub / Gitee / GitCode / Google 搜索 / Brave 搜索需先在「令牌设置」添加对应令牌或 API Key。
+                    </small>
                 </div>
                 <div class="form-group">
-                    <label>搜索关键词（GitHub 支持代码搜索语法；Gitee/GitCode 为仓库线索搜索，匹配仓库名与描述）</label>
+                    <label>搜索关键词</label>
                     <input type="text" name="query" id="query" required maxlength="512"
                            placeholder="例如：password filename:.env">
                     <small style="display:block;color:#b45309;font-size:12px;margin-top:6px;">
-                        平台差异：GitHub 的 filename: / extension: 等限定符仅 GitHub 认识；
-                        Gitee / GitCode 请使用普通关键词（如 password、secret），搜索的是仓库名与描述。
+                        数据源差异：GitHub / Sourcegraph 为代码级搜索（GitHub 的 filename: / extension: 限定符仅 GitHub 认识，Sourcegraph 支持 file: 与正则）；
+                        grep.app 为跨仓库代码关键词搜索；Gitee / GitCode 为仓库线索搜索（匹配仓库名与描述）；
+                        SearXNG / Google 搜索 / Brave 搜索为全网网页搜索（普通关键词或搜索引擎语法）。
                         另：Gitee 搜索接口存在官方已知问题（返回空结果，Issue #ICCSIY），修复前该平台可能搜不到内容。
                     </small>
                 </div>
@@ -60,7 +73,7 @@ include __DIR__ . '/partials/header.php';
             </div>
             <div class="form-row">
                 <div class="form-group">
-                    <label>每页数量（GitHub 最大 100；Gitee/GitCode 按平台上限自动调整）</label>
+                    <label>每页数量（按数据源上限自动调整）</label>
                     <input type="number" name="per_page" value="100" min="10" max="100">
                 </div>
                 <div class="form-group">
@@ -73,7 +86,6 @@ include __DIR__ . '/partials/header.php';
             </div>
             <button type="submit" class="btn btn-primary" id="searchBtn">开始搜索</button>
         </form>
-    <?php endif; ?>
 </div>
 
 <div class="card" id="resultCard" style="display:none">
@@ -81,7 +93,7 @@ include __DIR__ . '/partials/header.php';
     <div id="resultInfo"></div>
 </div>
 
-<script>
+<script<?= csp_script_attr() ?>>
 // HTML 转义：所有来自 GitHub API 的字符串必须先转义再插入 DOM
 function escHtml(s) {
     return String(s ?? '').replace(/[&<>"']/g, function(c) {

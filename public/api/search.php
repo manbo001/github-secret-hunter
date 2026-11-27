@@ -32,27 +32,57 @@ if (!Security::rateLimit('search_' . $userId, 5, 60)) {
     json_response(['success' => false, 'message' => '搜索过于频繁，请稍后再试。'], 429);
 }
 
-$tokenId = (int)($_POST['token_id'] ?? 0);
+// ---- 数据源解析 ----
+// 选择值格式：t:{tokenId}（令牌源，平台以库内记录为准，不信任提交值）；s:{source}（免令牌数据源）
+// 兼容旧格式：纯数字 = 令牌 ID
+$rawSelect = $_POST['token_id'] ?? '';
+if (!is_string($rawSelect)) {
+    $rawSelect = '';
+}
+$rawSelect = trim($rawSelect);
+$tokenId = 0;
+$sourceKey = '';
+if (str_starts_with($rawSelect, 't:')) {
+    $tokenId = (int)substr($rawSelect, 2);
+} elseif (str_starts_with($rawSelect, 's:')) {
+    $sourceKey = substr($rawSelect, 2);
+} else {
+    $tokenId = (int)$rawSelect;
+}
+
 $query = Validator::string($_POST['query'] ?? '', 512);
 $perPage = (int)($_POST['per_page'] ?? 100);
 $notify = (int)($_POST['notify'] ?? 1);
+$query = (string)$query;
 
-if (!$tokenId || !$query) {
+$platform = '';
+if ($tokenId > 0) {
+    // 获取用户 Token（IDOR 防护：带 user_id），平台以库内记录为准
+    $stmt = db()->prepare('SELECT id, platform FROM github_tokens WHERE id = ? AND user_id = ?');
+    $stmt->execute([$tokenId, $userId]);
+    $tokenRow = $stmt->fetch();
+    if (!$tokenRow) {
+        json_response(['success' => false, 'message' => 'Token 不存在。']);
+    }
+    $platform = in_array($tokenRow['platform'] ?? 'github', array_keys(PlatformSearch::SOURCES), true)
+        ? (string)$tokenRow['platform'] : 'github';
+    if (PlatformSearch::tokenMode($platform) === 'none') {
+        json_response(['success' => false, 'message' => '该数据源无需令牌，请直接选择数据源发起搜索。']);
+    }
+} elseif ($sourceKey !== '') {
+    // 免令牌数据源：白名单校验（required 模式的源不可经此路径创建任务）
+    if (!PlatformSearch::source($sourceKey) || PlatformSearch::tokenMode($sourceKey) === 'required') {
+        json_response(['success' => false, 'message' => '数据源不合法。']);
+    }
+    $platform = $sourceKey;
+}
+
+if ($platform === '' || $query === '') {
     json_response(['success' => false, 'message' => '参数不完整。']);
 }
-// GitHub 单页最大 100 条
-$perPage = max(10, min(100, $perPage));
+// 每页数量按数据源实际上限收紧
+$perPage = max(10, min(PlatformSearch::perPageCap($platform), $perPage));
 $notify = $notify ? 1 : 0;
-
-// 获取用户 Token（IDOR 防护：带 user_id），并取其平台
-$stmt = db()->prepare('SELECT id, platform FROM github_tokens WHERE id = ? AND user_id = ?');
-$stmt->execute([$tokenId, $userId]);
-$tokenRow = $stmt->fetch();
-if (!$tokenRow) {
-    json_response(['success' => false, 'message' => 'Token 不存在。']);
-}
-$platform = in_array($tokenRow['platform'] ?? 'github', array_keys(PlatformSearch::PLATFORMS), true)
-    ? $tokenRow['platform'] : 'github';
 
 $recheckMinutes = (int)($GLOBALS['config']['github']['recheck_minutes'] ?? 30);
 

@@ -20,12 +20,6 @@ declare(strict_types=1);
  */
 class TaskWorker
 {
-    /** 单查询结果上限（github/gitee） */
-    private const MAX_TOTAL = 1000;
-    /** 单查询页数上限（github/gitee：10 页 × 100 = 1000） */
-    private const MAX_PAGES = 10;
-    /** GitCode 页数上限（官方文档：page 最大 100） */
-    private const MAX_PAGES_GITCODE = 100;
     /** 连续失败多少次后标记任务失败（限流退避不计入）。弱网环境适当放宽 */
     private const MAX_RETRIES = 5;
 
@@ -114,10 +108,10 @@ class TaskWorker
         $interval = max(2, (int)($cfg['search_interval'] ?? 7));
         $taskId = (int)$task['id'];
         $platform = (string)($task['platform'] ?? 'github');
-        // 每页数量按平台实际上限收紧（gitcode 平台单页上限 50，超限页数推算会提前终止漏抓）
+        // 每页数量按数据源实际上限收紧（如 gitcode 单页 50、Google CSE 单页 10，超限页数推算会提前终止漏抓）
         $perPage = max(10, min(PlatformSearch::perPageCap($platform), (int)($task['per_page'] ?: 100)));
 
-        // ---- 令牌选择：GitHub 多令牌 LRU 轮转（负载均衡）；其他平台用绑定令牌 ----
+        // ---- 令牌选择：按数据源令牌模式（required/optional/none）；GitHub 多令牌 LRU 轮转（负载均衡） ----
         $picked = self::pickToken($task, $platform);
         if ($picked === null) {
             db()->prepare("UPDATE search_tasks SET status = 'failed', error_msg = '没有可用的令牌（已被删除或解密失败）。', next_run_at = NULL WHERE id = ?")
@@ -133,7 +127,8 @@ class TaskWorker
         $page = $isSub ? max(1, (int)$sub['current_page']) : max(1, (int)$task['current_page']);
 
         // ---- 限流：每令牌独立配额（25 次/分，贴近 GitHub 单令牌搜索上限 30/分）+ 全局安全桶 ----
-        if (!Security::rateLimit('platform_search_api_t' . $tokenId, 25, 60)
+        // 键含平台前缀：免令牌源（tokenId=0）按平台隔离计数
+        if (!Security::rateLimit('platform_search_api_' . $platform . '_t' . $tokenId, 25, 60)
             || !Security::rateLimit('platform_search_api', 100, 60)) {
             self::scheduleNext($taskId, 5);
             return;
@@ -142,7 +137,10 @@ class TaskWorker
         $result = PlatformSearch::search($platform, $plainToken, $query, $perPage, $page);
 
         // 无论成败都更新令牌使用时间：失败的令牌排到队尾，下一页自动轮换到其他令牌
-        self::touchToken($tokenId);
+        // 免令牌源（tokenId=0）无令牌可标记
+        if ($tokenId > 0) {
+            self::touchToken($tokenId);
+        }
 
         // ---- 失败处理：限流退避 vs 普通错误重试 ----
         if ($result['error']) {
@@ -190,12 +188,10 @@ class TaskWorker
 
         $items = $result['items'];
         $totalCount = (int)$result['total_count'];
-        // 页数上限：gitcode 按 page 上限 100 翻满；github/gitee 单查询 10 页且 1000 条封顶
-        if ($platform === 'gitcode') {
-            $totalPages = ($totalCount > 0) ? (int)min(self::MAX_PAGES_GITCODE, (int)ceil($totalCount / $perPage)) : 0;
-        } else {
-            $totalPages = ($totalCount > 0) ? (int)min(self::MAX_PAGES, (int)ceil(min($totalCount, self::MAX_TOTAL) / $perPage)) : 0;
-        }
+        // 页数上限与总数封顶均取自数据源注册表（max_total=0 表示平台无硬上限，如 GitCode）
+        $maxTotal = PlatformSearch::maxTotal($platform);
+        $cappedTotal = $maxTotal > 0 ? min($totalCount, $maxTotal) : $totalCount;
+        $totalPages = ($totalCount > 0) ? (int)min(PlatformSearch::maxPages($platform), (int)ceil($cappedTotal / $perPage)) : 0;
 
         // ---- 入库（INSERT IGNORE + 唯一索引去重，只统计新增） ----
         $newCount = self::storeItems($task, $items);
@@ -203,7 +199,7 @@ class TaskWorker
         // ---- 子查询推进 ----
         if ($isSub) {
             // GitHub：切片本身仍 >1000 → 尝试按 size 桶再细分（无法细分时按 1000 封顶继续）
-            if ($page === 1 && $platform === 'github' && $totalCount > self::MAX_TOTAL) {
+            if ($page === 1 && $platform === 'github' && $totalCount > PlatformSearch::maxTotal($platform)) {
                 $buckets = self::sizeSplitQueries($query);
                 if (!empty($buckets)) {
                     self::markSubCompleted((int)$sub['id'], $totalCount, $totalPages);
@@ -226,8 +222,8 @@ class TaskWorker
             return;
         }
 
-        // ---- 主查询命中数超上限：触发 language 拆分（gitcode 无结果上限，不拆） ----
-        if ($page === 1 && $platform !== 'gitcode' && $totalCount > self::MAX_TOTAL) {
+        // ---- 主查询命中数超上限：触发 language 拆分（按注册表 split 标志，如 GitHub/Gitee 拆、GitCode 与网页级源不拆） ----
+        if ($page === 1 && PlatformSearch::supportsSplit($platform) && $totalCount > PlatformSearch::maxTotal($platform)) {
             $slices = self::languageSplitQueries($platform, $task['query']);
             // 切片为空（原查询过长，任何切片都超 GitHub 256 字符限制）→ 不拆分，
             // 落回正常的 1000 条封顶分页，否则任务会无限重新探测、永不完成
@@ -289,10 +285,32 @@ class TaskWorker
     private static array $lastNewItems = [];
 
     /**
-     * 令牌选择：GitHub 平台在用户多令牌时按"最久未用"轮转（负载均衡）；
-     * 其他平台使用任务绑定令牌。返回 [tokenId, plainToken] 或 null（无可用令牌）
+     * 令牌选择：按数据源令牌模式分派。
+     * - none     ：免令牌，匿名搜索
+     * - optional ：绑定有效令牌则用于提升配额（Sourcegraph），否则匿名
+     * - required ：github 走用户多令牌 LRU 池（负载均衡），其他平台用任务绑定令牌
+     * 返回 [tokenId, plainToken]；免令牌/匿名时 tokenId=0，无可用令牌时返回 null
      */
     private static function pickToken(array $task, string $platform): ?array {
+        $mode = PlatformSearch::tokenMode($platform);
+        if ($mode === 'none') {
+            return [0, ''];
+        }
+        if ($mode === 'optional') {
+            if ((int)$task['token_id'] > 0) {
+                $stmt = db()->prepare('SELECT id, token_encrypted FROM github_tokens WHERE id = ? AND user_id = ?');
+                $stmt->execute([(int)$task['token_id'], (int)$task['user_id']]);
+                $row = $stmt->fetch();
+                if ($row) {
+                    try {
+                        return [(int)$row['id'], Crypto::decrypt($row['token_encrypted'])];
+                    } catch (Throwable $e) {
+                        // 解密失败回退匿名搜索
+                    }
+                }
+            }
+            return [0, ''];
+        }
         if ($platform !== 'github') {
             $stmt = db()->prepare('SELECT id, token_encrypted FROM github_tokens WHERE id = ? AND user_id = ?');
             $stmt->execute([(int)$task['token_id'], (int)$task['user_id']]);
@@ -440,7 +458,8 @@ class TaskWorker
                 $snippet = '';
                 if (isset($item['text_matches']) && is_array($item['text_matches'])) {
                     foreach ($item['text_matches'] as $m) {
-                        $snippet .= ($m['fragment'] ?? '') . "\n";
+                        // 类型防御：异常响应里元素可能是标量，避免 string-offset warning
+                        $snippet .= (is_array($m) ? (string)($m['fragment'] ?? '') : (string)$m) . "\n";
                     }
                 }
                 $ins->execute([$task['id'], (string)($task['platform'] ?? 'github'), $repoName, $filePath, $htmlUrl, $snippet, $item['score'] ?? null]);
@@ -508,16 +527,10 @@ class TaskWorker
 
     /**
      * 新增命中推送通知（每轮完成汇总一次，只推新增部分）
+     * 渠道遍历/解密/日志统一由 Notifier::pushToAllChannels 处理
      */
     private static function notifyNewHits(array $task, int $pendingCount, array $newItems): void {
         try {
-            $stmt = db()->prepare('SELECT * FROM notification_channels WHERE user_id = ? AND enabled = 1');
-            $stmt->execute([$task['user_id']]);
-            $channels = $stmt->fetchAll();
-            if (empty($channels)) {
-                return;
-            }
-
             $msg = "任务 #{$task['id']} 新增命中明细：\n";
             foreach (array_slice($newItems, 0, 10) as $i => $item) {
                 $msg .= ($i + 1) . '. ' . $item['repo'] . ':' . $item['path'] . "\n";
@@ -533,27 +546,18 @@ class TaskWorker
                 $link = "\n---\n[查看全部命中结果]({$baseUrl}/results.php?task_id={$task['id']})";
             }
 
-            foreach ($channels as $ch) {
-                try {
-                    $config = json_decode(Crypto::decrypt($ch['config_encrypted']), true);
-                    $res = Notifier::send(
-                        $ch['channel_type'],
-                        $config,
-                        PlatformSearch::label((string)($task['platform'] ?? 'github')) . ' 敏感信息新增命中告警',
-                        $msg,
-                        [
-                            'query' => $task['query'],
-                            'count' => $pendingCount,
-                            'time'  => date('Y-m-d H:i:s'),
-                            'link'  => $link,
-                        ]
-                    );
-                    db()->prepare('INSERT INTO notification_logs (channel_id, result_id, status, response) VALUES (?, NULL, ?, ?)')
-                        ->execute([$ch['id'], $res['success'] ? 'success' : 'failed', $res['response']]);
-                } catch (Throwable $e) {
-                    // 单个渠道失败不影响其他
-                }
-            }
+            Notifier::pushToAllChannels(
+                (int)$task['user_id'],
+                PlatformSearch::label((string)($task['platform'] ?? 'github')) . ' 敏感信息新增命中告警',
+                $msg,
+                [
+                    'query' => (string)$task['query'],
+                    'count' => $pendingCount,
+                    'time'  => date('Y-m-d H:i:s'),
+                    'link'  => $link,
+                ],
+                'search'
+            );
         } catch (Throwable $e) {
             error_log('TaskWorker::notifyNewHits failed: ' . $e->getMessage());
         }

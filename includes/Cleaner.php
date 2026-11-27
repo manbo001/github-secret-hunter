@@ -95,8 +95,13 @@ class Cleaner
         $stmt->execute([$cutoff]);
         $deleted = $stmt->rowCount();
 
+        // 随时间增长的记录表按同一保留期口径清理（repo_monitors 是用户配置的活跃监控，不随保留期删除）
+        db()->prepare('DELETE FROM repo_updates WHERE found_at < ?')->execute([$cutoff]);
+        db()->prepare('DELETE FROM audit_logs WHERE created_at < ?')->execute([$cutoff]);
+        db()->prepare('DELETE FROM notification_logs WHERE sent_at < ?')->execute([$cutoff]);
+
         self::set('last_cleanup_at', date('Y-m-d H:i:s'));
-        self::set('last_cleanup_result', "已删除 {$deleted} 个过期任务及关联结果");
+        self::set('last_cleanup_result', "已删除 {$deleted} 个过期任务及关联结果（含过期的监控更新、审计与通知日志）");
         return $deleted;
     }
 
@@ -229,6 +234,14 @@ class Cleaner
         return round($v, $i > 1 ? 1 : 0) . ' ' . $units[$i];
     }
 
+    /** 某表某时间列的过期记录数（统计展示用） */
+    private static function fetchCount(string $table, string $timeCol, string $cutoff): int {
+        // 表名/列名均为代码内白名单常量，无注入面
+        $stmt = db()->prepare("SELECT COUNT(*) FROM `{$table}` WHERE `{$timeCol}` < ?");
+        $stmt->execute([$cutoff]);
+        return (int)$stmt->fetchColumn();
+    }
+
     /**
      * 获取清理统计信息
      */
@@ -249,6 +262,10 @@ class Cleaner
         return [
             'retention_days'      => $days,
             'expired_tasks'       => $expiredTasks,
+            // 过期日志/记录类统计（供设置页展示待清理量）
+            'expired_audit_logs'        => $days > 0 ? self::fetchCount('audit_logs', 'created_at', $cutoff) : 0,
+            'expired_notification_logs' => $days > 0 ? self::fetchCount('notification_logs', 'sent_at', $cutoff) : 0,
+            'expired_repo_updates'      => $days > 0 ? self::fetchCount('repo_updates', 'found_at', $cutoff) : 0,
             'total_tasks'         => $totalTasks,
             'total_results'       => $totalResults,
             'last_cleanup_at'     => self::getLastCleanupAt(),

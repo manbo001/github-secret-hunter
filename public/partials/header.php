@@ -18,7 +18,7 @@ $user = Auth::user();
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <script>(function(){try{var t=localStorage.getItem('sm-theme');if(!t){t=window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';}document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+    <script<?= csp_script_attr() ?>>(function(){try{var t=localStorage.getItem('sm-theme');if(!t){t=window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';}document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
     <title><?= Security::e($pageTitle) ?> - <?= Security::e($siteTitle) ?></title>
     <link rel="icon" href="favicon.php?v=<?= Security::e($faviconVer) ?>">
     <link rel="stylesheet" href="assets/css/style.css?v=20261112">

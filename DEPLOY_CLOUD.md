@@ -89,8 +89,10 @@ dnf module list php | grep 8.2    # 验证：8.2 前面有 [e] 标记（enabled�
 ### 3.2 一次性安装四个组件
 
 ```bash
-dnf install -y nginx mariadb-server php-fpm php-cli php-mysqlnd php-mbstring
+dnf install -y nginx mariadb-server php-fpm php-cli php-mysqlnd php-mbstring php-gd
 ```
+
+> `php-gd` 用于登录页图形验证码，缺了验证码图片显示 500。
 
 各组件作用：
 
@@ -124,13 +126,14 @@ PHP 8.2.35 (cli) (built: Oct 19 2026 07:29:52) (NTS gcc x86_64)
 ```
 
 ```bash
-php -m | grep -E 'pdo_mysql|openssl|curl|mbstring'
+php -m | grep -E 'pdo_mysql|openssl|curl|mbstring|gd'
 ```
 
-四行都必须出现：
+五行都必须出现：
 
 ```
 curl
+gd
 mbstring
 pdo_mysql
 openssl
@@ -263,6 +266,10 @@ RECHECK_INTERVAL_MINUTES=30
 LOGIN_MAX_ATTEMPTS=5
 LOGIN_LOCK_MINUTES=15
 
+# ---- 登录验证码（默认 6 位随机数字+字母，难度可在后台调整）----
+CAPTCHA_DIFFICULTY=standard
+CAPTCHA_TTL=300
+
 # ---- 初始管理员用户名（可选）----
 # 首次访问登录页时自动把默认 admin 改名为该值；部署后可在「系统设置 → 管理员账号」修改
 ADMIN_USER=admin
@@ -294,6 +301,17 @@ Rocky 的 session 目录默认属于 `root:apache`，FPM 换成 nginx 后写不�
 chown nginx:nginx /var/lib/php/session /var/lib/php/wsdlcache
 ls -ld /var/lib/php/session
 # 期望：drwxrwx--- 2 nginx nginx ...
+```
+
+### 7.4 ★ FPM 错误日志目录属主（不改 = 错误静默丢失！）
+
+`/var/log/php-fpm/` 默认属于 `apache` 组，FPM 换成 nginx 用户后**创建不了
+`www-error.log`，所有 PHP 错误（含后台 Worker 的 error_log）被静默吞掉**，
+排障时日志永远是空的。预建并授权：
+
+```bash
+touch /var/log/php-fpm/www-error.log
+chown nginx:nginx /var/log/php-fpm/www-error.log
 ```
 
 ### 7.3 限流目录 + php.ini 加固
@@ -445,3 +463,75 @@ curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1/.env.example   # 403
 - [ ] 每日备份：`crontab -e` 加
   `0 3 * * * mysqldump -u gsh -p'密码' github_secret_hunter | gzip > /root/backup/gsh_$(date +\%F).sql.gz`
 - [ ] 定期 `dnf update` 跟进 PHP 安全公告
+
+## 十四、SearXNG 聚合搜索（可选，Podman 容器部署）
+
+「任务下发」页的「SearXNG 聚合」数据源需要自托管一个 SearXNG 服务。Rocky 9 自带 Podman，
+无需安装 Docker 即可运行（容器内容与 Docker 完全等价）。
+
+### 14.1 安装 Podman 并拉取镜像
+
+```bash
+dnf install -y podman
+# Docker Hub 直连受限时走代理拉取
+HTTPS_PROXY=http://代理IP:端口 podman pull docker.io/searxng/searxng:latest
+```
+
+### 14.2 准备配置（开启 JSON 输出 + 引擎出站代理）
+
+```bash
+mkdir -p /opt/searxng
+cat > /opt/searxng/settings.yml <<'YML'
+use_default_settings: true
+server:
+  secret_key: "改成随机串（openssl rand -hex 16）"
+  limiter: false
+search:
+  formats:
+    - html
+    - json          # ★ 站点后端依赖 JSON API，缺了任务会报 HTTP 403
+outgoing:
+  proxies:
+    all://:
+      - http://代理IP:端口   # 引擎（Google/Bing 等）出站走代理；可直连的环境删除本段
+YML
+```
+
+### 14.3 启动容器
+
+```bash
+podman run -d --name searxng --restart=always \
+  -p 127.0.0.1:8888:8080 \
+  -v /opt/searxng/settings.yml:/etc/searxng/settings.yml \
+  -e SEARXNG_BASE_URL=http://127.0.0.1:8888/ \
+  docker.io/searxng/searxng:latest
+
+# 验证 JSON API 可用（返回 {"query":...,"results":[...]}）
+curl -s 'http://127.0.0.1:8888/search?q=test&format=json' | head -c 200
+```
+
+端口只绑定 127.0.0.1：SearXNG 仅作为站点后端的数据源，不对局域网/公网暴露。
+
+### 14.4 接入站点
+
+「系统设置 → SearXNG 聚合搜索」填 `http://127.0.0.1:8888`，点「测试连接」应提示返回结果数；
+「任务下发」页随即出现「SearXNG 聚合（无需令牌）」数据源。
+
+### 14.5 ★ 开机自启（Podman 特有，漏了重启后容器不自愈）
+
+Podman 无守护进程，`--restart=always` 依赖 systemd 服务在开机时恢复带重启策略的容器：
+
+```bash
+systemctl enable --now podman-restart.service
+systemctl is-enabled podman-restart.service    # 期望 enabled
+```
+
+### 14.6 常用运维
+
+```bash
+podman ps                            # 运行状态
+podman logs searxng --tail 50        # 日志
+podman restart searxng               # 改 settings.yml 后重启生效
+podman pull docker.io/searxng/searxng:latest     # 升级镜像（需代理）后：
+podman rm -f searxng && podman run ...           # 重建容器（命令同 14.3）
+```

@@ -12,3 +12,11 @@ logs/
 # 临时文件
 *.tmp
 *.swp
+
+# 数据库备份
+*.sql.gz
+backups/
+
+# 编辑器
+.idea/
+.vscode/
